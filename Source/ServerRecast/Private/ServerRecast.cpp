@@ -11,20 +11,20 @@
 #include "ExportNavMesh.h"
 
 //Test
-#include "Runtime/Navmesh/Public/Detour/DetourNavMesh.h"
-#include "Navmesh/PImplRecastNavMesh.h"
-#include "Navmesh/RecastNavMesh.h"
-#include "Runtime/Navmesh/Public/Detour/DetourNavMeshBuilder.h"
+#include "Detour/DetourNavMesh.h"
+#include "NavMesh/PImplRecastNavMesh.h"
+#include "NavMesh/RecastNavMesh.h"
+#include "Detour/DetourNavMeshBuilder.h"
 #include "NavigationSystem.h"
 
 // Editor
-#include "Editor/UnrealEd/Public/Editor.h"
-#include "Runtime/Engine/Classes/Engine/World.h"
-#include "UnrealEd.h"
+#include "Editor.h"
+#include "Engine/World.h"
 #include "LevelEditor.h"
 
-#include "Runtime/Core/Public/GenericPlatform/GenericPlatformProcess.h"
-#include <windows.h>
+#include "HAL/PlatformProcess.h"
+#include "Misc/Paths.h"
+#include <stdlib.h>
 
 static const FName ServerRecastTabName("ServerRecast");
 
@@ -83,7 +83,7 @@ void FServerRecastModule::PluginButtonClicked()
 		if (UNavigationSystemV1* NavSys = Cast<UNavigationSystemV1>(World->GetNavigationSystem()))
 		{
 			NavSys->GetAbstractNavData();
-			if (ANavigationData* NavData = NavSys->GetDefaultNavDataInstance(FNavigationSystem::ECreateIfEmpty::Create))
+			if (ANavigationData* NavData = NavSys->GetDefaultNavDataInstance(FNavigationSystem::Create))
 			{
 				const FString Name =  World->GetMapName() ;// "UE_ExportingLevel";//NavData->GetName();
 				const FString Path =  FPaths::ProjectPluginsDir() + "/ServerRecast/recastnavigation/RecastDemo/Bin/Meshes";

@@ -6,7 +6,7 @@
 
 void FServerRecastCommands::RegisterCommands()
 {
-	UI_COMMAND(PluginAction, "ServerRecast", "Execute ServerRecast action", EUserInterfaceActionType::Button, FInputGesture());
+	UI_COMMAND(PluginAction, "ServerRecast", "Execute ServerRecast action", EUserInterfaceActionType::Button, FInputChord());
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -1,12 +1,15 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 #include "ExportNavMesh.h"
 #include "ServerRecast.h"
-#include "Navmesh/RecastHelpers.h"
-#include "Runtime/Core/Public/GenericPlatform/GenericPlatform.h"
-#include "Runtime/Navmesh/Public/Detour/DetourNavMesh.h"
-#include "Runtime/Engine/Classes/Kismet/KismetMathLibrary.h"
+#include "NavMesh/RecastHelpers.h"
+#include "NavMesh/RecastNavMesh.h"
+#include "Detour/DetourNavMesh.h"
+#include "Kismet/KismetMathLibrary.h"
 #include "NavigationSystem.h"
-#include "RecastNavMeshGenerator.h"
+#include "NavigationOctree.h"
+#include "Engine/World.h"
+#include "Engine/Level.h"
+#include "HAL/FileManager.h"
 
 
 FServerRecastGeometryCache::FServerRecastGeometryCache(const uint8* Memory)
@@ -44,11 +47,9 @@ void FExportNavMesh::MyExportNavigationData(const FString& FileName)
 			};
 			TArray<FAreaExportData> AreaExport;
 
-			for (FNavigationOctree::TConstElementBoxIterator<FNavigationOctree::DefaultStackAllocator> It(*NavOctree, GetTotalBounds());
-				It.HasPendingElements();
-				It.Advance())
+			// UE 4.26+: FNavigationOctree is based on TOctree2, element iterators were replaced with FindElementsWithBoundsTest
+			NavOctree->FindElementsWithBoundsTest(GetTotalBounds(), [this, NavData, &IndexBuffer, &CoordBuffer, &AreaExport](const FNavigationOctreeElement& Element)
 			{
-				const FNavigationOctreeElement& Element = It.GetCurrentElement();
 				const bool bExportGeometry = Element.Data->HasGeometry() && Element.ShouldUseGeometry(GetOwner()->GetConfig());
 
 				if (bExportGeometry && Element.Data->CollisionData.Num())
@@ -101,7 +102,7 @@ void FExportNavMesh::MyExportNavigationData(const FString& FileName)
 						}
 					}
 				}
-			}
+			});
 
 			// I don't now what doing this part
 			UWorld* NavigationWorld = GetWorld();

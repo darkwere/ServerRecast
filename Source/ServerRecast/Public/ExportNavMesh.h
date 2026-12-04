@@ -3,8 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "ModuleManager.h"
-#include "Navmesh/RecastNavMeshGenerator.h"
+#include "NavMesh/RecastNavMeshGenerator.h"
 //#include "ExportNavMesh.generated.h"
 /**
 *

@@ -10,6 +10,7 @@
   "DocsURL": "",
   "MarketplaceURL": "",
   "SupportURL": "",
+  "EngineVersion": "4.27.0",
   "EnabledByDefault": true,
   "CanContainContent": false,
   "IsBetaVersion": false,
@@ -18,7 +19,10 @@
     {
       "Name": "ServerRecast",
       "Type": "Editor",
-      "LoadingPhase": "Default"
+      "LoadingPhase": "Default",
+      "WhitelistPlatforms": [
+        "Win64"
+      ]
     }
   ]
 }
