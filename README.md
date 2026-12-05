@@ -1,8 +1,19 @@
 # ServerRecast
 
-WARNING! This version is for Unreal Engine 5.8. For UE 4.27 use the UE4.27 tag, for UE 4.21 use the UE4.21 tag.
-
 Unreal Engine editor plugin for navmesh export.
+
+## Versions
+
+| Unreal Engine | Branch or tag |
+| --- | --- |
+| 5.8 | `master`, tag `UE5.8` |
+| 4.27 | tag `UE4.27` |
+| 4.21 | tag `UE4.21` |
+| 4.18 | tag `UE4.18` |
+
+This README is for Unreal Engine 5.8. Tested with UE 5.8.4 and Visual Studio 2026 (MSVC 14.50).
+For another engine version clone its tag, for example `git clone --branch UE4.27 https://github.com/darkwere/ServerRecast.git`,
+and follow the README in it.
 
 The plugin exports the navigation geometry of the open level together with the level's navmesh settings,
 and opens RecastDemo from the recastnavigation submodule. RecastDemo builds the navmesh with the same settings
@@ -15,7 +26,10 @@ RecastDemo is used as is: recastnavigation needs no changes.
 2. In ServerRecast folder run git command: `git submodule update --init --remote`
 3. Put ServerRecast into `[Your project]\Plugins` folder.
 4. Build RecastDemo (see [Building RecastDemo](#building-recastdemo) below).
-5. Open the project in Unreal Engine 5.8. The editor builds the plugin, or build the project's Editor target in Visual Studio.
+5. Open the project in Unreal Engine 5.8. For a C++ project the editor offers to build the plugin, or build the project's Editor target in Visual Studio.
+   For a Blueprint-only project, build the plugin at the command prompt with the editor closed:
+
+       "C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat" UnrealEditor Win64 Development -Project="<Your project folder>\<Your project>.uproject" -WaitMutex
 
 ## Usage
 
@@ -23,6 +37,8 @@ RecastDemo is used as is: recastnavigation needs no changes.
 2. Put Navmesh Bounds Volume into the level.
 3. Resize Navmesh Bounds Volume to fill all the necessary space in the level. You can check it by pressing 'P' key.
 4. If needed, change the navmesh settings in the level's RecastNavMesh actor or in Project Settings > Navigation Mesh.
+   In Unreal Engine 5, cell size, cell height and max step height are set per navmesh resolution (NavMesh Resolution Params):
+   the plugin exports the Default resolution.
 5. Press ServerRecast button in the level editor toolbar, next to the Play buttons, or choose Window > ServerRecast
    (they appear there if you install the plugin successfully).
    The plugin writes two files to `recastnavigation\RecastDemo\Bin\Meshes`:
@@ -45,9 +61,9 @@ RecastDemo is used as is: recastnavigation needs no changes.
 - Obstacles: navigation area modifiers whose area class is NavArea_Null (or derived from it) and whose shape is convex,
   for example Nav Modifier Volumes. They become RecastDemo convex volumes with up to 12 points.
   Other area classes, other shapes and Nav Link Proxies are not exported. The Output Log shows a warning with the number of skipped modifiers.
-- Navmesh settings of the level's RecastNavMesh: cell size and height, agent height, radius, max step height and max slope,
-  min region area, merge region size, max simplification error, max verts per poly, detail sampling, region partitioning
-  (Watershed or Monotone; Chunky is exported as Monotone) and tile size.
+- Navmesh settings of the level's RecastNavMesh: cell size, cell height and max step height of the Default resolution,
+  agent height, radius and max slope, min region area, merge region size, max simplification error, max verts per poly,
+  detail sampling, region partitioning (Watershed or Monotone; Chunky is exported as Monotone) and tile size.
   The values are written so that RecastDemo rounds them to the same voxel counts as Unreal Engine.
   For example, Max Climb is 0.401 m for a max step height of 35 cm: both give 4 voxels of 10 cm.
 
@@ -80,7 +96,7 @@ or inside closed meshes that are taller than the agent: Recast cannot tell the i
 
 ## Building RecastDemo
 
-For Windows and Visual Studio 2022. The steps follow `recastnavigation\Docs\_2_BuildingAndIntegrating.md` and the recastnavigation GitHub Actions build.
+For Windows and Visual Studio 2026 or 2022. The steps follow `recastnavigation\Docs\_2_BuildingAndIntegrating.md` and the recastnavigation GitHub Actions build.
 
 1. Download premake 5.0.0-beta8 (`premake-5.0.0-beta8-windows.zip`) from https://github.com/premake/premake-core/releases
    and put `premake5.exe` into `recastnavigation\RecastDemo` folder.
@@ -88,8 +104,10 @@ For Windows and Visual Studio 2022. The steps follow `recastnavigation\Docs\_2_B
 2. Download the SDL2 development package for Visual C++, `SDL2-devel-2.32.10-VC.zip`, from https://github.com/libsdl-org/SDL/releases
    (not the source code zip). Extract it into `recastnavigation\RecastDemo\Contrib` folder and rename `SDL2-2.32.10` folder to `SDL`,
    so that `recastnavigation\RecastDemo\Contrib\SDL\lib\x64` exists.
-3. Run `premake5.exe vs2022` at the command prompt in `recastnavigation\RecastDemo` folder.
-4. Open `recastnavigation.sln` at `recastnavigation\RecastDemo\Build\vs2022` folder with VS2022, select Release and x64, and build solution.
+3. Run `premake5.exe vs2026` at the command prompt in `recastnavigation\RecastDemo` folder
+   (for Visual Studio 2022 run `premake5.exe vs2022`).
+4. Open `recastnavigation.slnx` at `recastnavigation\RecastDemo\Build\vs2026` folder with Visual Studio 2026
+   (for Visual Studio 2022 open `recastnavigation.sln` at `Build\vs2022`), select Release and x64, and build solution.
 5. Check `RecastDemo.exe` at `recastnavigation\RecastDemo\Bin` folder, run and test it with built-in meshes.
 
 To update recastnavigation to its latest version, run `git submodule update --remote`, then run premake again and rebuild RecastDemo.
