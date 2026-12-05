@@ -5,8 +5,6 @@
 #include "CoreMinimal.h"
 #include "Modules/ModuleManager.h"
 
-class FToolBarBuilder;
-class FMenuBuilder;
 class FUICommandList;
 
 
@@ -24,8 +22,8 @@ public:
 	
 private:
 
-	void AddToolbarExtension(FToolBarBuilder& Builder);
-	void AddMenuExtension(FMenuBuilder& Builder);
+	/** Adds the ServerRecast button to the level editor toolbar and the Window menu. */
+	void RegisterMenus();
 
 private:
 	TSharedPtr<FUICommandList> PluginCommands;

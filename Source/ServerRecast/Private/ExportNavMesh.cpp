@@ -15,13 +15,6 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogServerRecast, Log, All);
 
-FServerRecastGeometryCache::FServerRecastGeometryCache(const uint8* Memory)
-{
-	Header = *((FHeader*)Memory);
-	Verts = (float*)(Memory + sizeof(FServerRecastGeometryCache));
-	Indices = (int32*)(Memory + sizeof(FServerRecastGeometryCache) + (sizeof(float) * Header.NumVerts * 3));
-}
-
 namespace
 {
 	/** RecastDemo's limit for the points of a convex volume (MAX_CONVEXVOL_PTS in InputGeom.h). */
@@ -78,7 +71,7 @@ namespace
 		Verts.Reserve(Base + Cache.Header.NumVerts);
 		for (int32 i = 0; i < Cache.Header.NumVerts; ++i)
 		{
-			const float* RecastVert = &Cache.Verts[i * 3];
+			const FVector::FReal* RecastVert = &Cache.Verts[i * 3];
 			if (InstanceTransform)
 			{
 				// Instanced meshes cache local coordinates (in Recast axes), placed by each instance transform
@@ -155,8 +148,8 @@ namespace
 		Footer += FString::Printf(TEXT("# Cell Height\nrd_ch %5.5f\n"), Config.ch);
 		Footer += FString::Printf(TEXT("# Agent max climb\nrd_amc %d\n"), (int32)Config.AgentMaxClimb);
 		Footer += FString::Printf(TEXT("# Agent max slope\nrd_ams %5.5f\n"), Config.walkableSlopeAngle);
-		Footer += FString::Printf(TEXT("# Region min size\nrd_rmis %d\n"), (uint32)FMath::Sqrt(Config.minRegionArea));
-		Footer += FString::Printf(TEXT("# Region merge size\nrd_rmas %d\n"), (uint32)FMath::Sqrt(Config.mergeRegionArea));
+		Footer += FString::Printf(TEXT("# Region min size\nrd_rmis %d\n"), (uint32)FMath::Sqrt((float)Config.minRegionArea));
+		Footer += FString::Printf(TEXT("# Region merge size\nrd_rmas %d\n"), (uint32)FMath::Sqrt((float)Config.mergeRegionArea));
 		Footer += FString::Printf(TEXT("# Max edge len\nrd_mel %d\n"), Config.maxEdgeLen);
 		Footer += FString::Printf(TEXT("# Perform Voxel Filtering\nrd_pvf %d\n"), Config.bPerformVoxelFiltering);
 		Footer += FString::Printf(TEXT("# Generate Detailed Mesh\nrd_gdm %d\n"), Config.bGenerateDetailedMesh);
@@ -221,12 +214,12 @@ FVector FExportNavMesh::UnrealToExport(const FVector& UnrealPoint)
 	return FVector(UnrealPoint.Y, UnrealPoint.Z, UnrealPoint.X) / 100.f;
 }
 
-FVector FExportNavMesh::RecastToExport(const float* RecastPoint)
+FVector FExportNavMesh::RecastToExport(const FVector::FReal* RecastPoint)
 {
 	return UnrealToExport(Recast2UnrealPoint(RecastPoint));
 }
 
-bool FExportNavMesh::ExportNavigationData(const FRecastNavMeshGenerator& Generator, const FString& BasePath, FString& OutError)
+bool FExportNavMesh::ExportNavigationData(const FRecastNavMeshGenerator& Generator, const FString& BasePath, FString& OutError, FString& OutWarnings)
 {
 	const ARecastNavMesh* NavData = Generator.GetOwner();
 	UWorld* World = NavData ? NavData->GetWorld() : nullptr;
@@ -251,6 +244,8 @@ bool FExportNavMesh::ExportNavigationData(const FRecastNavMeshGenerator& Generat
 	TArray<int32> Indices;
 	TArray<FExportConvexVolume> Volumes;
 	int32 SkippedAreas = 0;
+	int32 LazyGeometryElements = 0;
+	int32 ResolutionModifiers = 0;
 
 	auto AddObstacleVolume = [&](const FConvexNavAreaData& Convex)
 	{
@@ -268,13 +263,26 @@ bool FExportNavMesh::ExportNavigationData(const FRecastNavMeshGenerator& Generat
 		{
 			Volume.Points.Add(UnrealToExport(Point));
 		}
-		Volume.MinY = (Convex.MinZ - NavData->CellHeight) / 100.f;
-		Volume.MaxY = (Convex.MaxZ + NavData->CellHeight) / 100.f;
+		Volume.MinY = (Convex.MinZ - Generator.GetConfig().ch) / 100.f;
+		Volume.MaxY = (Convex.MaxZ + Generator.GetConfig().ch) / 100.f;
 		Volume.Area = DemoNullArea;
 	};
 
 	NavOctree->FindElementsWithBoundsTest(TotalBounds, [&](const FNavigationOctreeElement& Element)
 	{
+		// Geometry gathered lazily (for example a Landscape) is not in the octree until a navmesh tile build asks for it
+		if (Element.Data->IsPendingLazyGeometryGathering())
+		{
+			++LazyGeometryElements;
+		}
+
+		// Tiles touched by these modifiers are built with another cell size than the one the .gset holds
+		const ENavigationDataResolution Resolution = Element.Data->Modifiers.GetNavMeshResolution();
+		if (Resolution != ENavigationDataResolution::Invalid && Resolution != ENavigationDataResolution::Default)
+		{
+			++ResolutionModifiers;
+		}
+
 		const bool bExportGeometry = Element.Data->HasGeometry() && Element.ShouldUseGeometry(NavData->GetConfig());
 
 		TArray<FTransform> InstanceTransforms;
@@ -347,9 +355,40 @@ bool FExportNavMesh::ExportNavigationData(const FRecastNavMeshGenerator& Generat
 		}
 	}
 
+	TArray<FString> Warnings;
+	if (LazyGeometryElements > 0)
+	{
+		Warnings.Add(FString::Printf(TEXT("%d objects gather their navigation geometry lazily and were not exported. ")
+			TEXT("Set Navigation Geometry Gathering Mode of the Landscape, or Project Settings > Navigation System > Data Gathering Mode, to Instant."),
+			LazyGeometryElements));
+	}
+	if (ResolutionModifiers > 0)
+	{
+		Warnings.Add(FString::Printf(TEXT("%d navigation modifiers ask for a Low or High navmesh resolution. ")
+			TEXT("RecastDemo builds every tile with the cell size of the Default resolution."), ResolutionModifiers));
+	}
+	if (World->IsPartitionedWorld())
+	{
+		Warnings.Add(TEXT("The level uses World Partition: only the regions loaded in the editor were exported."));
+	}
+	if (SkippedAreas > 0)
+	{
+		Warnings.Add(FString::Printf(TEXT("Skipped %d navigation area modifiers: only convex NavArea_Null obstacles with up to %d points are exported."),
+			SkippedAreas, DemoMaxConvexVolumePoints));
+	}
+	for (const FString& Warning : Warnings)
+	{
+		UE_LOG(LogServerRecast, Warning, TEXT("%s"), *Warning);
+	}
+	OutWarnings = FString::Join(Warnings, TEXT("\n"));
+
 	if (Indices.Num() == 0)
 	{
 		OutError = TEXT("No navigation geometry was found inside the Nav Mesh Bounds Volume.");
+		if (!OutWarnings.IsEmpty())
+		{
+			OutError += TEXT("\n\n") + OutWarnings;
+		}
 		return false;
 	}
 
@@ -374,11 +413,6 @@ bool FExportNavMesh::ExportNavigationData(const FRecastNavMeshGenerator& Generat
 
 	UE_LOG(LogServerRecast, Log, TEXT("Exported %d vertices, %d triangles and %d obstacle volumes to %s (.obj, .gset) in %.3f s"),
 		Verts.Num(), Indices.Num() / 3, Volumes.Num(), *BasePath, FPlatformTime::Seconds() - StartExportTime);
-	if (SkippedAreas > 0)
-	{
-		UE_LOG(LogServerRecast, Warning, TEXT("Skipped %d navigation area modifiers: only convex NavArea_Null obstacles with up to %d points are exported"),
-			SkippedAreas, DemoMaxConvexVolumePoints);
-	}
 	return true;
 }
 
