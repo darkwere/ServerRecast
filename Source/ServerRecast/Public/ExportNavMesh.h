@@ -4,10 +4,6 @@
 
 #include "CoreMinimal.h"
 #include "NavMesh/RecastNavMeshGenerator.h"
-//#include "ExportNavMesh.generated.h"
-/**
-*
-*/
 
 struct FServerRecastGeometryCache
 {
@@ -33,21 +29,29 @@ struct FServerRecastGeometryCache
 
 	FServerRecastGeometryCache() {}
 	FServerRecastGeometryCache(const uint8* Memory);
-
-	static bool IsValid(const uint8* Memory, int32 MemorySize);
 };
 
-class SERVERRECAST_API FExportNavMesh : public FRecastNavMeshGenerator
+/**
+ * Exports the navigation geometry of a level for RecastDemo:
+ *  - <BasePath>.obj  - the geometry,
+ *  - <BasePath>.gset - RecastDemo's geometry set: the .obj, UE's build settings, the navmesh bounds
+ *                      and the obstacle volumes. RecastDemo applies these settings when the .gset is
+ *                      chosen as the input mesh.
+ *
+ * Export space, used for the .obj, the .gset and the resulting navmesh:
+ * x = UE.Y, y = UE.Z (up), z = UE.X, in meters.
+ */
+class SERVERRECAST_API FExportNavMesh
 {
-
 public:
-	void MyExportNavigationData(const FString& FileName);
+	/** Writes <BasePath>.obj and <BasePath>.gset for the navmesh built by Generator. */
+	static bool ExportNavigationData(const FRecastNavMeshGenerator& Generator, const FString& BasePath, FString& OutError);
 
-	void GrowConvexHull(const float ExpandBy, const TArray<FVector>& Verts, TArray<FVector>& OutResult);
+	/** UE world position (cm) to export space (m). */
+	static FVector UnrealToExport(const FVector& UnrealPoint);
 
-	void TransformVertexSoupToRecast(const TArray<FVector>& VertexSoup, TNavStatArray<FVector>& Verts, TNavStatArray<int32>& Faces);
+	/** Recast space position (cm), as stored in the navigation collision cache, to export space (m). */
+	static FVector RecastToExport(const float* RecastPoint);
 
-	void ExportGeomToOBJFile(const FString& InFileName, const TNavStatArray<float>& GeomCoords, const TNavStatArray<int32>& GeomFaces, const FString& AdditionalData);
-
-	static FVector ChangeDirectionOfPoint(FVector Coord);
+	static void GrowConvexHull(const float ExpandBy, const TArray<FVector>& Verts, TArray<FVector>& OutResult);
 };
