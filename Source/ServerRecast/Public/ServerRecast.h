@@ -3,17 +3,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "EngineMinimal.h"
-#include "ModuleManager.h"
-
-#include "AllowWindowsPlatformTypes.h"
-
-//The external headers and defines goes here
-
-#include "HideWindowsPlatformTypes.h"
+#include "Modules/ModuleManager.h"
 
 class FToolBarBuilder;
 class FMenuBuilder;
+class FUICommandList;
 
 
 class FServerRecastModule : public IModuleInterface
@@ -34,5 +28,5 @@ private:
 	void AddMenuExtension(FMenuBuilder& Builder);
 
 private:
-	TSharedPtr<class FUICommandList> PluginCommands;
+	TSharedPtr<FUICommandList> PluginCommands;
 };

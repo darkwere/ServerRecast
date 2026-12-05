@@ -1,13 +1,19 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 #include "ExportNavMesh.h"
-#include "ServerRecast.h"
-#include "Navmesh/RecastHelpers.h"
-#include "Runtime/Core/Public/GenericPlatform/GenericPlatform.h"
-#include "Runtime/Navmesh/Public/Detour/DetourNavMesh.h"
-#include "Runtime/Engine/Classes/Kismet/KismetMathLibrary.h"
+#include "NavMesh/RecastHelpers.h"
+#include "NavMesh/RecastNavMesh.h"
 #include "NavigationSystem.h"
-#include "RecastNavMeshGenerator.h"
+#include "NavigationOctree.h"
+#include "NavAreas/NavArea_Null.h"
+#include "AI/NavigationModifier.h"
+#include "Engine/World.h"
+#include "Engine/Level.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Templates/UniquePtr.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogServerRecast, Log, All);
 
 FServerRecastGeometryCache::FServerRecastGeometryCache(const uint8* Memory)
 {
@@ -16,214 +22,364 @@ FServerRecastGeometryCache::FServerRecastGeometryCache(const uint8* Memory)
 	Indices = (int32*)(Memory + sizeof(FServerRecastGeometryCache) + (sizeof(float) * Header.NumVerts * 3));
 }
 
-void FExportNavMesh::MyExportNavigationData(const FString& FileName)
+namespace
 {
-	const UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
-	const FNavigationOctree* NavOctree = NavSys ? NavSys->GetNavOctree() : NULL;
-	if (NavOctree == NULL)
+	/** RecastDemo's limit for the points of a convex volume (MAX_CONVEXVOL_PTS in InputGeom.h). */
+	constexpr int32 DemoMaxConvexVolumePoints = 12;
+
+	/** RecastDemo's SamplePartitionType values. */
+	constexpr int32 DemoPartitionWatershed = 0;
+	constexpr int32 DemoPartitionMonotone = 1;
+
+	/** Recast's null area: a convex volume with it makes its contents not walkable. */
+	constexpr int32 DemoNullArea = 0;
+
+	struct FExportConvexVolume
 	{
-		UE_LOG(LogNavigation, Error, TEXT("Failed to export navigation data due to %s being NULL"), NavSys == NULL ? TEXT("NavigationSystem") : TEXT("NavOctree"));
-		return;
+		TArray<FVector> Points;
+		float MinY = 0.f;
+		float MaxY = 0.f;
+		int32 Area = DemoNullArea;
+	};
+
+	/** Distance kept from a rounding boundary, in voxels: more than float error and the 6 decimals of the .gset. */
+	constexpr float DemoVoxelMargin = 0.01f;
+
+	/**
+	 * RecastDemo converts its settings from meters back to voxels, rounding up (agent height, radius)
+	 * or down (max climb, edge length). Returns a value in meters that gives TargetVoxels there,
+	 * at least DemoVoxelMargin away from the rounding boundary. UE's own value is kept when it already is.
+	 * UE rounds the max climb up, so for example a 35 cm climb with 10 cm cells is 4 voxels in UE
+	 * and is written as 0.401 m.
+	 */
+	float DemoValue(float UnrealValueCm, int32 TargetVoxels, float CellCm, bool bDemoRoundsUp)
+	{
+		const float Low = bDemoRoundsUp ? TargetVoxels - 1 + DemoVoxelMargin : TargetVoxels + DemoVoxelMargin;
+		const float High = bDemoRoundsUp ? TargetVoxels - DemoVoxelMargin : TargetVoxels + 1 - DemoVoxelMargin;
+		const float Voxels = FMath::Clamp(UnrealValueCm / CellCm, Low, High);
+		return Voxels * CellCm / 100.f;
+	}
+
+	/** RecastDemo squares the region sizes and truncates them to get the region areas in voxels. */
+	float DemoRegionSize(int32 AreaVoxels)
+	{
+		return AreaVoxels > 0 ? FMath::Sqrt(AreaVoxels + 0.5f) : 0.f;
+	}
+
+	int32 DemoPartition(int32 UnrealPartition)
+	{
+		// RecastDemo has no chunky monotone partitioning, plain monotone is the closest
+		return UnrealPartition == RC_REGION_WATERSHED ? DemoPartitionWatershed : DemoPartitionMonotone;
+	}
+
+	void AppendGeometry(const FServerRecastGeometryCache& Cache, const FTransform* InstanceTransform, TArray<FVector>& Verts, TArray<int32>& Indices)
+	{
+		const int32 Base = Verts.Num();
+		Verts.Reserve(Base + Cache.Header.NumVerts);
+		for (int32 i = 0; i < Cache.Header.NumVerts; ++i)
+		{
+			const float* RecastVert = &Cache.Verts[i * 3];
+			if (InstanceTransform)
+			{
+				// Instanced meshes cache local coordinates (in Recast axes), placed by each instance transform
+				const FVector WorldPos = InstanceTransform->TransformPosition(Recast2UnrealPoint(RecastVert));
+				Verts.Add(FExportNavMesh::UnrealToExport(WorldPos));
+			}
+			else
+			{
+				// Everything else caches world coordinates (in Recast axes)
+				Verts.Add(FExportNavMesh::RecastToExport(RecastVert));
+			}
+		}
+
+		// Export space is a mirror image of Recast space, so the triangles are reversed to keep them
+		// facing up. A mirroring instance transform turns them over once more.
+		const bool bReverse = !(InstanceTransform && InstanceTransform->GetDeterminant() < 0.f);
+		Indices.Reserve(Indices.Num() + Cache.Header.NumFaces * 3);
+		for (int32 Face = 0; Face < Cache.Header.NumFaces; ++Face)
+		{
+			const int32* Tri = &Cache.Indices[Face * 3];
+			if (bReverse)
+			{
+				Indices.Add(Base + Tri[2]);
+				Indices.Add(Base + Tri[1]);
+				Indices.Add(Base + Tri[0]);
+			}
+			else
+			{
+				Indices.Add(Base + Tri[0]);
+				Indices.Add(Base + Tri[1]);
+				Indices.Add(Base + Tri[2]);
+			}
+		}
+	}
+
+	bool WriteObj(const FString& Path, const TArray<FVector>& Verts, const TArray<int32>& Indices, const FString& Footer)
+	{
+		TUniquePtr<FArchive> Ar(IFileManager::Get().CreateFileWriter(*Path));
+		if (!Ar)
+		{
+			return false;
+		}
+
+		auto WriteLine = [&Ar](const FString& Line)
+		{
+			FTCHARToUTF8 Utf8(*Line);
+			Ar->Serialize((void*)Utf8.Get(), Utf8.Length());
+		};
+
+		for (const FVector& V : Verts)
+		{
+			WriteLine(FString::Printf(TEXT("v %f %f %f\n"), V.X, V.Y, V.Z));
+		}
+		for (int32 i = 0; i + 2 < Indices.Num(); i += 3)
+		{
+			WriteLine(FString::Printf(TEXT("f %d %d %d\n"), Indices[i] + 1, Indices[i + 1] + 1, Indices[i + 2] + 1));
+		}
+		WriteLine(Footer);
+		return Ar->Close();
+	}
+
+	/** The settings block of UE's own navigation export: UE units (cm) and Recast axes. */
+	FString UnrealSettingsFooter(const FRecastBuildConfig& Config, const FBox& TotalBounds)
+	{
+		FString Footer = TEXT("\n# UE navmesh settings in UE units (cm, Recast axes), as written by UE's navigation export.\n");
+		Footer += TEXT("# RecastDemo does not read them: choose the .gset file with the same name for these settings in RecastDemo units.\n");
+
+		const FBox Box = Unreal2RecastBox(TotalBounds);
+		Footer += FString::Printf(TEXT("rd_bbox %7.7f %7.7f %7.7f %7.7f %7.7f %7.7f\n"),
+			Box.Min.X, Box.Min.Y, Box.Min.Z, Box.Max.X, Box.Max.Y, Box.Max.Z);
+		Footer += FString::Printf(TEXT("# AgentHeight\nrd_agh %5.5f\n"), Config.AgentHeight);
+		Footer += FString::Printf(TEXT("# AgentRadius\nrd_agr %5.5f\n"), Config.AgentRadius);
+		Footer += FString::Printf(TEXT("# Cell Size\nrd_cs %5.5f\n"), Config.cs);
+		Footer += FString::Printf(TEXT("# Cell Height\nrd_ch %5.5f\n"), Config.ch);
+		Footer += FString::Printf(TEXT("# Agent max climb\nrd_amc %d\n"), (int32)Config.AgentMaxClimb);
+		Footer += FString::Printf(TEXT("# Agent max slope\nrd_ams %5.5f\n"), Config.walkableSlopeAngle);
+		Footer += FString::Printf(TEXT("# Region min size\nrd_rmis %d\n"), (uint32)FMath::Sqrt(Config.minRegionArea));
+		Footer += FString::Printf(TEXT("# Region merge size\nrd_rmas %d\n"), (uint32)FMath::Sqrt(Config.mergeRegionArea));
+		Footer += FString::Printf(TEXT("# Max edge len\nrd_mel %d\n"), Config.maxEdgeLen);
+		Footer += FString::Printf(TEXT("# Perform Voxel Filtering\nrd_pvf %d\n"), Config.bPerformVoxelFiltering);
+		Footer += FString::Printf(TEXT("# Generate Detailed Mesh\nrd_gdm %d\n"), Config.bGenerateDetailedMesh);
+		Footer += FString::Printf(TEXT("# MaxPolysPerTile\nrd_mppt %d\n"), Config.MaxPolysPerTile);
+		Footer += FString::Printf(TEXT("# maxVertsPerPoly\nrd_mvpp %d\n"), Config.maxVertsPerPoly);
+		Footer += FString::Printf(TEXT("# Tile size\nrd_ts %d\n\n"), Config.tileSize);
+		return Footer;
+	}
+
+	/** RecastDemo's geometry set: the mesh, the build settings in meters and the obstacle volumes. */
+	FString MakeGeomSet(const FString& ObjPathForDemo, const FRecastBuildConfig& Config, const FBox& TotalBounds, const TArray<FExportConvexVolume>& Volumes)
+	{
+		const int32 HeightVoxels = FMath::CeilToInt(Config.AgentHeight / Config.ch);
+		const float AgentHeight = DemoValue(Config.AgentHeight, HeightVoxels, Config.ch, true);
+		const float AgentRadius = DemoValue(Config.AgentRadius, Config.walkableRadius, Config.cs, true);
+		const float AgentMaxClimb = DemoValue(Config.AgentMaxClimb, Config.walkableClimb, Config.ch, false);
+		const float EdgeMaxLen = DemoValue(Config.maxEdgeLen * Config.cs, Config.maxEdgeLen, Config.cs, false);
+
+		const FVector A = FExportNavMesh::UnrealToExport(TotalBounds.Min);
+		const FVector B = FExportNavMesh::UnrealToExport(TotalBounds.Max);
+		const FVector BMin = A.ComponentMin(B);
+		const FVector BMax = A.ComponentMax(B);
+
+		FString Gset = TEXT("# ServerRecast export. In RecastDemo choose this file as Input Mesh to build with the UE navmesh settings.\n");
+		Gset += FString::Printf(TEXT("f %s\n"), *ObjPathForDemo);
+
+		// cellSize cellHeight agentHeight agentRadius agentMaxClimb agentMaxSlope regionMinSize regionMergeSize
+		// edgeMaxLen edgeMaxError vertsPerPoly detailSampleDist detailSampleMaxError partitionType bmin bmax tileSize
+		Gset += FString::Printf(TEXT("s %f %f %f %f %f %f %f %f %f %f %d %f %f %d %f %f %f %f %f %f %f\n"),
+			Config.cs / 100.f,
+			Config.ch / 100.f,
+			AgentHeight,
+			AgentRadius,
+			AgentMaxClimb,
+			Config.walkableSlopeAngle,
+			DemoRegionSize(Config.minRegionArea),
+			DemoRegionSize(Config.mergeRegionArea),
+			EdgeMaxLen,
+			Config.maxSimplificationError,
+			Config.maxVertsPerPoly,
+			Config.detailSampleDist / Config.cs,		// RecastDemo: in cells
+			Config.detailSampleMaxError / Config.ch,	// RecastDemo: in cell heights
+			DemoPartition(Config.TileCachePartitionType),
+			BMin.X, BMin.Y, BMin.Z,
+			BMax.X, BMax.Y, BMax.Z,
+			(float)Config.tileSize);
+
+		for (const FExportConvexVolume& Volume : Volumes)
+		{
+			Gset += FString::Printf(TEXT("v %d %d %f %f\n"), Volume.Points.Num(), Volume.Area, Volume.MinY, Volume.MaxY);
+			for (const FVector& P : Volume.Points)
+			{
+				Gset += FString::Printf(TEXT("%f %f %f\n"), P.X, P.Y, P.Z);
+			}
+		}
+		return Gset;
+	}
+}
+
+FVector FExportNavMesh::UnrealToExport(const FVector& UnrealPoint)
+{
+	return FVector(UnrealPoint.Y, UnrealPoint.Z, UnrealPoint.X) / 100.f;
+}
+
+FVector FExportNavMesh::RecastToExport(const float* RecastPoint)
+{
+	return UnrealToExport(Recast2UnrealPoint(RecastPoint));
+}
+
+bool FExportNavMesh::ExportNavigationData(const FRecastNavMeshGenerator& Generator, const FString& BasePath, FString& OutError)
+{
+	const ARecastNavMesh* NavData = Generator.GetOwner();
+	UWorld* World = NavData ? NavData->GetWorld() : nullptr;
+	const UNavigationSystemV1* NavSys = World ? FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) : nullptr;
+	const FNavigationOctree* NavOctree = NavSys ? NavSys->GetNavOctree() : nullptr;
+	if (NavOctree == nullptr)
+	{
+		OutError = TEXT("The navigation system of the level has no navigation octree.");
+		return false;
+	}
+
+	const FBox TotalBounds = Generator.GetTotalBounds();
+	if (!TotalBounds.IsValid)
+	{
+		OutError = TEXT("The level has no Nav Mesh Bounds Volume.");
+		return false;
 	}
 
 	const double StartExportTime = FPlatformTime::Seconds();
 
-	FString CurrentTimeStr = FDateTime::Now().ToString();
-	for (int32 Index = 0; Index < NavSys->NavDataSet.Num(); ++Index)
+	TArray<FVector> Verts;
+	TArray<int32> Indices;
+	TArray<FExportConvexVolume> Volumes;
+	int32 SkippedAreas = 0;
+
+	auto AddObstacleVolume = [&](const FConvexNavAreaData& Convex)
 	{
-		// feed data from octtree and mark for rebuild				
-		TNavStatArray<float> CoordBuffer;
-		TNavStatArray<int32> IndexBuffer;
-		const ARecastNavMesh* NavData = Cast<const ARecastNavMesh>(NavSys->NavDataSet[Index]);
-		if (NavData)
+		// RecastDemo marks volumes after shrinking the walkable area by the agent radius, as UE's export expects
+		TArray<FVector> Grown;
+		GrowConvexHull(NavData->AgentRadius, Convex.Points, Grown);
+		if (Grown.Num() < 3 || Grown.Num() > DemoMaxConvexVolumePoints)
 		{
-			struct FAreaExportData
+			++SkippedAreas;
+			return;
+		}
+
+		FExportConvexVolume& Volume = Volumes.AddDefaulted_GetRef();
+		for (const FVector& Point : Grown)
+		{
+			Volume.Points.Add(UnrealToExport(Point));
+		}
+		Volume.MinY = (Convex.MinZ - NavData->CellHeight) / 100.f;
+		Volume.MaxY = (Convex.MaxZ + NavData->CellHeight) / 100.f;
+		Volume.Area = DemoNullArea;
+	};
+
+	NavOctree->FindElementsWithBoundsTest(TotalBounds, [&](const FNavigationOctreeElement& Element)
+	{
+		const bool bExportGeometry = Element.Data->HasGeometry() && Element.ShouldUseGeometry(NavData->GetConfig());
+
+		TArray<FTransform> InstanceTransforms;
+		Element.Data->NavDataPerInstanceTransformDelegate.ExecuteIfBound(Element.Bounds.GetBox(), InstanceTransforms);
+
+		if (bExportGeometry && Element.Data->CollisionData.Num())
+		{
+			const FServerRecastGeometryCache Cache(Element.Data->CollisionData.GetData());
+			if (InstanceTransforms.Num() == 0)
 			{
-				FConvexNavAreaData Convex;
-				uint8 AreaId;
-			};
-			TArray<FAreaExportData> AreaExport;
-
-			for (FNavigationOctree::TConstElementBoxIterator<FNavigationOctree::DefaultStackAllocator> It(*NavOctree, GetTotalBounds());
-				It.HasPendingElements();
-				It.Advance())
-			{
-				const FNavigationOctreeElement& Element = It.GetCurrentElement();
-				const bool bExportGeometry = Element.Data->HasGeometry() && Element.ShouldUseGeometry(GetOwner()->GetConfig());
-
-				if (bExportGeometry && Element.Data->CollisionData.Num())
-				{
-					FServerRecastGeometryCache CachedGeometry(Element.Data->CollisionData.GetData());
-					IndexBuffer.Reserve(IndexBuffer.Num() + (CachedGeometry.Header.NumFaces * 3));
-					CoordBuffer.Reserve(CoordBuffer.Num() + (CachedGeometry.Header.NumVerts * 3));
-
-					// For is invert it need for invert normals
-					for (int32 i = CachedGeometry.Header.NumFaces * 3 - 1; i >= 0 ; --i)
-					{
-						IndexBuffer.Add(CachedGeometry.Indices[i] + CoordBuffer.Num() / 3);
-					}
-
-					// Calcilate the Vertecs
-					for (int32 i = 0; i < CachedGeometry.Header.NumVerts * 3; i += 3) 
-					{
-						FVector Coord = FVector(
-							CachedGeometry.Verts[i] / 100.f * -1.f,
-							CachedGeometry.Verts[i + 2] / 100.f,
-							CachedGeometry.Verts[i + 1] / 100.f
-						);
-						FVector NewCoord = ChangeDirectionOfPoint(Coord);
-
-						///CoordBuffer.Add(CachedGeometry.Verts[i] / 100.f);
-						CoordBuffer.Add(NewCoord.X);
-						CoordBuffer.Add(NewCoord.Z );
-						CoordBuffer.Add(NewCoord.Y );
-					}
-				}
-				else
-				{
-					const TArray<FAreaNavModifier>& AreaMods = Element.Data->Modifiers.GetAreas();
-					for (int32 i = 0; i < AreaMods.Num(); i++)
-					{
-						FAreaExportData ExportInfo;
-						ExportInfo.AreaId = NavData->GetAreaID(AreaMods[i].GetAreaClass());
-
-						if (AreaMods[i].GetShapeType() == ENavigationShapeType::Convex)
-						{
-							AreaMods[i].GetConvex(ExportInfo.Convex);
-
-							TArray<FVector> ConvexVerts;
-							GrowConvexHull(NavData->AgentRadius, ExportInfo.Convex.Points, ConvexVerts);
-							ExportInfo.Convex.MinZ -= NavData->CellHeight;
-							ExportInfo.Convex.MaxZ += NavData->CellHeight;
-							ExportInfo.Convex.Points = ConvexVerts;
-
-							AreaExport.Add(ExportInfo);
-						}
-					}
-				}
+				AppendGeometry(Cache, nullptr, Verts, Indices);
 			}
-
-			// I don't now what doing this part
-			UWorld* NavigationWorld = GetWorld();
-			for (int32 LevelIndex = 0; LevelIndex < NavigationWorld->GetNumLevels(); ++LevelIndex)
+			for (const FTransform& InstanceTransform : InstanceTransforms)
 			{
-				const ULevel* const Level = NavigationWorld->GetLevel(LevelIndex);
-				if (Level == NULL)
+				AppendGeometry(Cache, &InstanceTransform, Verts, Indices);
+			}
+		}
+		else
+		{
+			for (const FAreaNavModifier& AreaMod : Element.Data->Modifiers.GetAreas())
+			{
+				// RecastDemo has its own area types, so only obstacles (NavArea_Null) are exported
+				const ENavigationShapeType::Type ShapeType = AreaMod.GetShapeType();
+				const UClass* AreaClass = AreaMod.GetAreaClass();
+				const bool bObstacle = AreaClass && AreaClass->IsChildOf(UNavArea_Null::StaticClass());
+				if (!bObstacle || (ShapeType != ENavigationShapeType::Convex && ShapeType != ENavigationShapeType::InstancedConvex))
 				{
+					++SkippedAreas;
 					continue;
 				}
 
-				const TArray<FVector>* LevelGeom = Level->GetStaticNavigableGeometry();
-				if (LevelGeom != NULL && LevelGeom->Num() > 0)
+				FConvexNavAreaData Convex;
+				if (ShapeType == ENavigationShapeType::Convex)
 				{
-					TNavStatArray<FVector> Verts;
-					TNavStatArray<int32> Faces;
-					// For every ULevel in World take its pre-generated static geometry vertex soup
-					TransformVertexSoupToRecast(*LevelGeom, Verts, Faces); //RecastGeometryExport::
-
-					IndexBuffer.Reserve(IndexBuffer.Num() + Faces.Num());
-					CoordBuffer.Reserve(CoordBuffer.Num() + Verts.Num() * 3);
-
-					for (int32 i = 0; i < Faces.Num(); i++)
+					AreaMod.GetConvex(Convex);
+					AddObstacleVolume(Convex);
+				}
+				else
+				{
+					for (const FTransform& InstanceTransform : InstanceTransforms)
 					{
-						IndexBuffer.Add(Faces[i] + CoordBuffer.Num() / 3);
-					}
-					//
-
-					for (int32 i = 0; i < Verts.Num(); i++)
-					{
-						CoordBuffer.Add(Verts[i].X);
-						CoordBuffer.Add(Verts[i].Y);
-						CoordBuffer.Add(Verts[i].Z);
+						AreaMod.GetPerInstanceConvex(InstanceTransform, Convex);
+						AddObstacleVolume(Convex);
 					}
 				}
 			}
+		}
+	});
 
-			FString AreaExportStr;
-			for (int32 i = 0; i < AreaExport.Num(); i++)
-			{
-				const FAreaExportData& ExportInfo = AreaExport[i];
-				AreaExportStr += FString::Printf(TEXT("\nAE %d %d %f %f\n"),
-					ExportInfo.AreaId, ExportInfo.Convex.Points.Num(), ExportInfo.Convex.MinZ, ExportInfo.Convex.MaxZ);
+	// Static navigable geometry of the levels (BSP): a triangle soup in UE world space
+	for (int32 LevelIndex = 0; LevelIndex < World->GetNumLevels(); ++LevelIndex)
+	{
+		const ULevel* const Level = World->GetLevel(LevelIndex);
+		const TArray<FVector>* LevelGeom = Level ? Level->GetStaticNavigableGeometry() : nullptr;
+		if (LevelGeom == nullptr)
+		{
+			continue;
+		}
 
-				for (int32 iv = 0; iv < ExportInfo.Convex.Points.Num(); iv++)
-				{
-					FVector Pt = Unreal2RecastPoint(ExportInfo.Convex.Points[iv]);
-					AreaExportStr += FString::Printf(TEXT("Av %f %f %f\n"), Pt.X, Pt.Y, Pt.Z);
-				}
-			}
-
-			FString AdditionalData;
-
-			if (AreaExport.Num())
-			{
-				AdditionalData += "# Area export\n";
-				AdditionalData += AreaExportStr;
-				AdditionalData += "\n";
-			}
-
-			AdditionalData += "# RecastDemo specific data\n";
-#if 0
-			// use this bounds to have accurate navigation data bounds
-			const FVector Center = Unreal2RecastPoint(NavData->GetBounds().GetCenter());
-			FVector Extent = FVector(NavData->GetBounds().GetExtent());
-			Extent = FVector(Extent.X, Extent.Z, Extent.Y);
-#else
-			// this bounds match navigation bounds from level
-			FBox RCNavBounds = Unreal2RecastBox(GetTotalBounds());
-			const FVector Center = RCNavBounds.GetCenter();
-			const FVector Extent = RCNavBounds.GetExtent();
-#endif
-			const FBox Box = FBox::BuildAABB(Center, Extent);
-			AdditionalData += FString::Printf(
-				TEXT("rd_bbox %7.7f %7.7f %7.7f %7.7f %7.7f %7.7f\n"),
-				Box.Min.X, Box.Min.Y, Box.Min.Z,
-				Box.Max.X, Box.Max.Y, Box.Max.Z
-			);
-
-			const FRecastNavMeshGenerator* CurrentGen = static_cast<const FRecastNavMeshGenerator*>(NavData->GetGenerator());
-			check(CurrentGen);
-			AdditionalData += FString::Printf(TEXT("# AgentHeight\n"));
-			AdditionalData += FString::Printf(TEXT("rd_agh %5.5f\n"), CurrentGen->GetConfig().AgentHeight);
-			AdditionalData += FString::Printf(TEXT("# AgentRadius\n"));
-			AdditionalData += FString::Printf(TEXT("rd_agr %5.5f\n"), CurrentGen->GetConfig().AgentRadius);
-
-			AdditionalData += FString::Printf(TEXT("# Cell Size\n"));
-			AdditionalData += FString::Printf(TEXT("rd_cs %5.5f\n"), CurrentGen->GetConfig().cs);
-			AdditionalData += FString::Printf(TEXT("# Cell Height\n"));
-			AdditionalData += FString::Printf(TEXT("rd_ch %5.5f\n"), CurrentGen->GetConfig().ch);
-
-			AdditionalData += FString::Printf(TEXT("# Agent max climb\n"));
-			AdditionalData += FString::Printf(TEXT("rd_amc %d\n"), (int)CurrentGen->GetConfig().AgentMaxClimb);
-			AdditionalData += FString::Printf(TEXT("# Agent max slope\n"));
-			AdditionalData += FString::Printf(TEXT("rd_ams %5.5f\n"), CurrentGen->GetConfig().walkableSlopeAngle);
-
-			AdditionalData += FString::Printf(TEXT("# Region min size\n"));
-			AdditionalData += FString::Printf(TEXT("rd_rmis %d\n"), (uint32)FMath::Sqrt(CurrentGen->GetConfig().minRegionArea));
-			AdditionalData += FString::Printf(TEXT("# Region merge size\n"));
-			AdditionalData += FString::Printf(TEXT("rd_rmas %d\n"), (uint32)FMath::Sqrt(CurrentGen->GetConfig().mergeRegionArea));
-
-			AdditionalData += FString::Printf(TEXT("# Max edge len\n"));
-			AdditionalData += FString::Printf(TEXT("rd_mel %d\n"), CurrentGen->GetConfig().maxEdgeLen);
-
-			AdditionalData += FString::Printf(TEXT("# Perform Voxel Filtering\n"));
-			AdditionalData += FString::Printf(TEXT("rd_pvf %d\n"), CurrentGen->GetConfig().bPerformVoxelFiltering);
-			AdditionalData += FString::Printf(TEXT("# Generate Detailed Mesh\n"));
-			AdditionalData += FString::Printf(TEXT("rd_gdm %d\n"), CurrentGen->GetConfig().bGenerateDetailedMesh);
-			AdditionalData += FString::Printf(TEXT("# MaxPolysPerTile\n"));
-			AdditionalData += FString::Printf(TEXT("rd_mppt %d\n"), CurrentGen->GetConfig().MaxPolysPerTile);
-			AdditionalData += FString::Printf(TEXT("# maxVertsPerPoly\n"));
-			AdditionalData += FString::Printf(TEXT("rd_mvpp %d\n"), CurrentGen->GetConfig().maxVertsPerPoly);
-			AdditionalData += FString::Printf(TEXT("# Tile size\n"));
-			AdditionalData += FString::Printf(TEXT("rd_ts %d\n"), CurrentGen->GetConfig().tileSize);
-
-			AdditionalData += FString::Printf(TEXT("\n"));
-
-			const FString FilePathName = FileName + ".obj";// +FString::Printf(TEXT("_NavDataSet%d_%s.obj"), Index, *CurrentTimeStr);
-			ExportGeomToOBJFile(FilePathName, CoordBuffer, IndexBuffer, AdditionalData);
+		for (int32 i = 0; i + 2 < LevelGeom->Num(); i += 3)
+		{
+			// UE gives these triangles to Recast as (v2, v1, v0); export space is mirrored, so (v0, v1, v2) faces up
+			const int32 Base = Verts.Num();
+			Verts.Add(UnrealToExport((*LevelGeom)[i]));
+			Verts.Add(UnrealToExport((*LevelGeom)[i + 1]));
+			Verts.Add(UnrealToExport((*LevelGeom)[i + 2]));
+			Indices.Add(Base);
+			Indices.Add(Base + 1);
+			Indices.Add(Base + 2);
 		}
 	}
-	UE_LOG(LogNavigation, Log, TEXT("ExportNavigation time: %.3f sec ."), FPlatformTime::Seconds() - StartExportTime);
+
+	if (Indices.Num() == 0)
+	{
+		OutError = TEXT("No navigation geometry was found inside the Nav Mesh Bounds Volume.");
+		return false;
+	}
+
+	const FRecastBuildConfig& Config = Generator.GetConfig();
+	const FString ObjPath = BasePath + TEXT(".obj");
+	const FString GsetPath = BasePath + TEXT(".gset");
+
+	if (!WriteObj(ObjPath, Verts, Indices, UnrealSettingsFooter(Config, TotalBounds)))
+	{
+		OutError = FString::Printf(TEXT("Could not write %s"), *ObjPath);
+		return false;
+	}
+
+	// RecastDemo opens the .gset from its Meshes folder and resolves the mesh path from its working folder (Bin)
+	const FString ObjPathForDemo = FPaths::GetCleanFilename(FPaths::GetPath(ObjPath)) / FPaths::GetCleanFilename(ObjPath);
+	const FString Gset = MakeGeomSet(ObjPathForDemo, Config, TotalBounds, Volumes);
+	if (!FFileHelper::SaveStringToFile(Gset, *GsetPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+	{
+		OutError = FString::Printf(TEXT("Could not write %s"), *GsetPath);
+		return false;
+	}
+
+	UE_LOG(LogServerRecast, Log, TEXT("Exported %d vertices, %d triangles and %d obstacle volumes to %s (.obj, .gset) in %.3f s"),
+		Verts.Num(), Indices.Num() / 3, Volumes.Num(), *BasePath, FPlatformTime::Seconds() - StartExportTime);
+	if (SkippedAreas > 0)
+	{
+		UE_LOG(LogServerRecast, Warning, TEXT("Skipped %d navigation area modifiers: only convex NavArea_Null obstacles with up to %d points are exported"),
+			SkippedAreas, DemoMaxConvexVolumePoints);
+	}
+	return true;
 }
 
 void FExportNavMesh::GrowConvexHull(const float ExpandBy, const TArray<FVector>& Verts, TArray<FVector>& OutResult)
@@ -357,138 +513,4 @@ void FExportNavMesh::GrowConvexHull(const float ExpandBy, const TArray<FVector>&
 
 		PreviousLine = Line2;
 	}
-}
-
-void FExportNavMesh::TransformVertexSoupToRecast(const TArray<FVector>& VertexSoup, TNavStatArray<FVector>& Verts, TNavStatArray<int32>& Faces)
-{
-	if (VertexSoup.Num() == 0)
-	{
-		return;
-	}
-
-	check(VertexSoup.Num() % 3 == 0);
-
-	const int32 StaticFacesCount = VertexSoup.Num() / 3;
-	int32 VertsCount = Verts.Num();
-	const FVector* Vertex = VertexSoup.GetData();
-
-	for (int32 k = 0; k < StaticFacesCount; ++k, Vertex += 3)
-	{
-		Verts.Add(Unreal2RecastPoint(Vertex[0]));
-		Verts.Add(Unreal2RecastPoint(Vertex[1]));
-		Verts.Add(Unreal2RecastPoint(Vertex[2]));
-		Faces.Add(VertsCount + 2);
-		Faces.Add(VertsCount + 1);
-		Faces.Add(VertsCount + 0);
-
-		VertsCount += 3;
-	}
-}
-
-void FExportNavMesh::ExportGeomToOBJFile(const FString& InFileName, const TNavStatArray<float>& GeomCoords, const TNavStatArray<int32>& GeomFaces, const FString& AdditionalData)
-{
-#define USE_COMPRESSION 0
-
-#if ALLOW_DEBUG_FILES
-	//SCOPE_CYCLE_COUNTER(STAT_Navigation_TileGeometryExportToObjAsync);
-
-	FString FileName = InFileName;
-
-#if USE_COMPRESSION
-	FileName += TEXT("z");
-	struct FDataChunk
-	{
-		TArray<uint8> UncompressedBuffer;
-		TArray<uint8> CompressedBuffer;
-		void CompressBuffer()
-		{
-			const int32 HeaderSize = sizeof(int32);
-			const int32 UncompressedSize = UncompressedBuffer.Num();
-			CompressedBuffer.Init(0, HeaderSize + FMath::Trunc(1.1f * UncompressedSize));
-
-			int32 CompressedSize = CompressedBuffer.Num() - HeaderSize;
-			uint8* DestBuffer = CompressedBuffer.GetData();
-			FMemory::Memcpy(DestBuffer, &UncompressedSize, HeaderSize);
-			DestBuffer += HeaderSize;
-
-			FCompression::CompressMemory((ECompressionFlags)(COMPRESS_ZLIB | COMPRESS_BiasMemory), (void*)DestBuffer, CompressedSize, (void*)UncompressedBuffer.GetData(), UncompressedSize);
-			CompressedBuffer.SetNum(CompressedSize + HeaderSize, false);
-		}
-	};
-	FDataChunk AllDataChunks[3];
-	const int32 NumberOfChunks = sizeof(AllDataChunks) / sizeof(FDataChunk);
-	{
-		FMemoryWriter ArWriter(AllDataChunks[0].UncompressedBuffer);
-		for (int32 i = 0; i < GeomCoords.Num(); i += 3)
-		{
-			FVector Vertex(GeomCoords[i + 0], GeomCoords[i + 1], GeomCoords[i + 2]);
-			ArWriter << Vertex;
-		}
-	}
-
-	{
-		FMemoryWriter ArWriter(AllDataChunks[1].UncompressedBuffer);
-		for (int32 i = 0; i < GeomFaces.Num(); i += 3)
-		{
-			FVector Face(GeomFaces[i + 0] + 1, GeomFaces[i + 1] + 1, GeomFaces[i + 2] + 1);
-			ArWriter << Face;
-		}
-	}
-
-	{
-		auto AnsiAdditionalData = StringCast<ANSICHAR>(*AdditionalData);
-		FMemoryWriter ArWriter(AllDataChunks[2].UncompressedBuffer);
-		ArWriter.Serialize((ANSICHAR*)AnsiAdditionalData.Get(), AnsiAdditionalData.Length());
-	}
-
-	FArchive* FileAr = IFileManager::Get().CreateDebugFileWriter(*FileName);
-	if (FileAr != NULL)
-	{
-		for (int32 Index = 0; Index < NumberOfChunks; ++Index)
-		{
-			AllDataChunks[Index].CompressBuffer();
-			int32 BufferSize = AllDataChunks[Index].CompressedBuffer.Num();
-			FileAr->Serialize(&BufferSize, sizeof(int32));
-			FileAr->Serialize((void*)AllDataChunks[Index].CompressedBuffer.GetData(), AllDataChunks[Index].CompressedBuffer.Num());
-		}
-		UE_LOG(LogNavigation, Error, TEXT("UncompressedBuffer size:: %d "), AllDataChunks[0].UncompressedBuffer.Num() + AllDataChunks[1].UncompressedBuffer.Num() + AllDataChunks[2].UncompressedBuffer.Num());
-		FileAr->Close();
-	}
-
-#else
-	FArchive* FileAr = IFileManager::Get().CreateDebugFileWriter(*FileName);
-	if (FileAr != NULL)
-	{
-		for (int32 Index = 0; Index < GeomCoords.Num(); Index += 3)
-		{
-			FString LineToSave = FString::Printf(TEXT("v %f %f %f \n"), GeomCoords[Index + 0], GeomCoords[Index + 1], GeomCoords[Index + 2]);
-			auto AnsiLineToSave = StringCast<ANSICHAR>(*LineToSave);
-			FileAr->Serialize((ANSICHAR*)AnsiLineToSave.Get(), AnsiLineToSave.Length());
-		}
-
-		for (int32 Index = 0; Index < GeomFaces.Num(); Index += 3)
-		{
-			FString LineToSave = FString::Printf(TEXT("f %d %d %d \n"), GeomFaces[Index + 0] + 1, GeomFaces[Index + 1] + 1, GeomFaces[Index + 2] + 1);
-			auto AnsiLineToSave = StringCast<ANSICHAR>(*LineToSave);
-			FileAr->Serialize((ANSICHAR*)AnsiLineToSave.Get(), AnsiLineToSave.Length());
-		}
-
-		auto AnsiAdditionalData = StringCast<ANSICHAR>(*AdditionalData);
-		FileAr->Serialize((ANSICHAR*)AnsiAdditionalData.Get(), AnsiAdditionalData.Length());
-		FileAr->Close();
-	}
-#endif
-
-#undef USE_COMPRESSION
-#endif
-}
-
-FVector FExportNavMesh::ChangeDirectionOfPoint(FVector Coord)
-{
-	FRotator Direction = UKismetMathLibrary::FindLookAtRotation(FVector::ZeroVector, Coord);
-	Direction.Yaw += 90.f;
-//	Direction.Roll += 180.f;
-
-	FVector ReturnCoord = Direction.Vector() * Coord.Size();
-	return ReturnCoord;
 }
