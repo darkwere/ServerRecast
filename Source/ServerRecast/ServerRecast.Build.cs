@@ -27,7 +27,7 @@ public class ServerRecast : ModuleRules
 			{
 				"Projects",
 				"UnrealEd",
-				"LevelEditor",
+				"ToolMenus",
 				"Slate",
 				"SlateCore"
 			}

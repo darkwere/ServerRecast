@@ -5,31 +5,8 @@
 #include "CoreMinimal.h"
 #include "NavMesh/RecastNavMeshGenerator.h"
 
-struct FServerRecastGeometryCache
-{
-
-	struct FHeader
-	{
-		FNavigationRelevantData::FCollisionDataHeader Validation;
-
-		int32 NumVerts;
-		int32 NumFaces;
-		struct FWalkableSlopeOverride SlopeOverride;
-
-		static uint32 StaticMagicNumber;
-	};
-
-	FHeader Header;
-
-	/** recast coords of vertices (size: NumVerts * 3) */
-	float* Verts;
-
-	/** vert indices for triangles (size: NumFaces * 3) */
-	int32* Indices;
-
-	FServerRecastGeometryCache() {}
-	FServerRecastGeometryCache(const uint8* Memory);
-};
+// UE 5 exports the engine's reader of the navigation collision cache (vertices are FVector::FReal)
+using FServerRecastGeometryCache = FRecastGeometryCache;
 
 /**
  * Exports the navigation geometry of a level for RecastDemo:
@@ -44,14 +21,17 @@ struct FServerRecastGeometryCache
 class SERVERRECAST_API FExportNavMesh
 {
 public:
-	/** Writes <BasePath>.obj and <BasePath>.gset for the navmesh built by Generator. */
-	static bool ExportNavigationData(const FRecastNavMeshGenerator& Generator, const FString& BasePath, FString& OutError);
+	/**
+	 * Writes <BasePath>.obj and <BasePath>.gset for the navmesh built by Generator.
+	 * OutWarnings lists what could not be exported as UE builds it, one line each (also written to the log).
+	 */
+	static bool ExportNavigationData(const FRecastNavMeshGenerator& Generator, const FString& BasePath, FString& OutError, FString& OutWarnings);
 
 	/** UE world position (cm) to export space (m). */
 	static FVector UnrealToExport(const FVector& UnrealPoint);
 
 	/** Recast space position (cm), as stored in the navigation collision cache, to export space (m). */
-	static FVector RecastToExport(const float* RecastPoint);
+	static FVector RecastToExport(const FVector::FReal* RecastPoint);
 
 	static void GrowConvexHull(const float ExpandBy, const TArray<FVector>& Verts, TArray<FVector>& OutResult);
 };

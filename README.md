@@ -1,8 +1,8 @@
 # ServerRecast
 
-WARNING! This version was tested for compatibility with UE 4.27 version only! For UE 4.21 use the UE4.21 tag.
+WARNING! This version is for Unreal Engine 5.8. For UE 4.27 use the UE4.27 tag, for UE 4.21 use the UE4.21 tag.
 
-UE4 editor plugin for navmesh export.
+Unreal Engine editor plugin for navmesh export.
 
 The plugin exports the navigation geometry of the open level together with the level's navmesh settings,
 and opens RecastDemo from the recastnavigation submodule. RecastDemo builds the navmesh with the same settings
@@ -15,15 +15,16 @@ RecastDemo is used as is: recastnavigation needs no changes.
 2. In ServerRecast folder run git command: `git submodule update --init --remote`
 3. Put ServerRecast into `[Your project]\Plugins` folder.
 4. Build RecastDemo (see [Building RecastDemo](#building-recastdemo) below).
-5. Open the project in Unreal Engine 4. The editor builds the plugin, or build the project's Editor target in Visual Studio.
+5. Open the project in Unreal Engine 5.8. The editor builds the plugin, or build the project's Editor target in Visual Studio.
 
 ## Usage
 
-1. Open the level in Unreal Engine 4.
+1. Open the level in Unreal Engine.
 2. Put Navmesh Bounds Volume into the level.
 3. Resize Navmesh Bounds Volume to fill all the necessary space in the level. You can check it by pressing 'P' key.
 4. If needed, change the navmesh settings in the level's RecastNavMesh actor or in Project Settings > Navigation Mesh.
-5. Press ServerRecast button in the top panel of Unreal Engine (it will appear there if you install the plugin successfully).
+5. Press ServerRecast button in the level editor toolbar, next to the Play buttons, or choose Window > ServerRecast
+   (they appear there if you install the plugin successfully).
    The plugin writes two files to `recastnavigation\RecastDemo\Bin\Meshes`:
    - `<YOUR_LEVEL_NAME>.obj` - the geometry;
    - `<YOUR_LEVEL_NAME>.gset` - the geometry set: the .obj file, the navmesh settings, the navmesh bounds and the obstacles.
@@ -51,6 +52,20 @@ RecastDemo is used as is: recastnavigation needs no changes.
   For example, Max Climb is 0.401 m for a max step height of 35 cm: both give 4 voxels of 10 cm.
 
 The end of the .obj file also lists the settings in Unreal Engine units (`rd_` lines) for reference. RecastDemo does not read them.
+
+## Unreal Engine 5 levels
+
+The plugin exports what the editor has in its navigation octree. After the export it shows a notification, and writes
+to the Output Log, when something is not exported the way Unreal Engine builds it:
+
+- World Partition: only the regions loaded in the editor are exported. Load all the regions the navmesh needs first.
+- Lazy geometry gathering: objects that gather their navigation geometry lazily, for example a Landscape, are not exported.
+  Set the Landscape's Navigation Geometry Gathering Mode, or Project Settings > Navigation System > Data Gathering Mode, to Instant.
+- Navmesh resolutions: RecastDemo builds every tile with the cell size of the Default resolution,
+  also where navigation modifiers ask Unreal Engine for a Low or High resolution.
+
+Unreal Engine 5 uses double precision coordinates, RecastDemo and Detour use float. Far from the world origin
+(tens of kilometers) the navmesh loses precision.
 
 ## Coordinates
 

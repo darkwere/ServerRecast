@@ -4,7 +4,6 @@
 #include "ServerRecastStyle.h"
 #include "ServerRecastCommands.h"
 #include "Misc/MessageDialog.h"
-#include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
@@ -16,7 +15,7 @@
 // Editor
 #include "Editor.h"
 #include "Engine/World.h"
-#include "LevelEditor.h"
+#include "ToolMenus.h"
 
 #include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
@@ -43,25 +42,29 @@ void FServerRecastModule::StartupModule()
 		FExecuteAction::CreateRaw(this, &FServerRecastModule::PluginButtonClicked),
 		FCanExecuteAction());
 		
-	FLevelEditorModule& LevelEditorModule = FModuleManager::LoadModuleChecked<FLevelEditorModule>("LevelEditor");
-	
-	{
-		TSharedPtr<FExtender> MenuExtender = MakeShareable(new FExtender());
-		MenuExtender->AddMenuExtension("WindowLayout", EExtensionHook::After, PluginCommands, FMenuExtensionDelegate::CreateRaw(this, &FServerRecastModule::AddMenuExtension));
+	UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateRaw(this, &FServerRecastModule::RegisterMenus));
+}
 
-		LevelEditorModule.GetMenuExtensibilityManager()->AddExtender(MenuExtender);
-	}
-	
-	{
-		TSharedPtr<FExtender> ToolbarExtender = MakeShareable(new FExtender);
-		ToolbarExtender->AddToolBarExtension("Settings", EExtensionHook::After, PluginCommands, FToolBarExtensionDelegate::CreateRaw(this, &FServerRecastModule::AddToolbarExtension));
-		
-		LevelEditorModule.GetToolBarExtensibilityManager()->AddExtender(ToolbarExtender);
-	}
+void FServerRecastModule::RegisterMenus()
+{
+	// UE 5 builds the level editor menus and toolbar with UToolMenus
+	FToolMenuOwnerScoped OwnerScoped(this);
+
+	UToolMenu* WindowMenu = UToolMenus::Get()->ExtendMenu("LevelEditor.MainMenu.Window");
+	FToolMenuSection& MenuSection = WindowMenu->FindOrAddSection("WindowLayout");
+	MenuSection.AddMenuEntryWithCommandList(FServerRecastCommands::Get().PluginAction, PluginCommands);
+
+	UToolMenu* ToolbarMenu = UToolMenus::Get()->ExtendMenu("LevelEditor.LevelEditorToolBar.PlayToolBar");
+	FToolMenuSection& ToolbarSection = ToolbarMenu->FindOrAddSection("PluginTools");
+	FToolMenuEntry& Entry = ToolbarSection.AddEntry(FToolMenuEntry::InitToolBarButton(FServerRecastCommands::Get().PluginAction));
+	Entry.SetCommandList(PluginCommands);
 }
 
 void FServerRecastModule::ShutdownModule()
 {
+	UToolMenus::UnRegisterStartupCallback(this);
+	UToolMenus::UnregisterOwner(this);
+
 	// This function may be called during shutdown to clean up your module.  For modules that support dynamic reloading,
 	// we call this function before unloading the module.
 	FServerRecastStyle::Shutdown();
@@ -91,7 +94,8 @@ void FServerRecastModule::PluginButtonClicked()
 	IFileManager::Get().MakeDirectory(*MeshesDir, true);
 
 	FString Error;
-	if (!FExportNavMesh::ExportNavigationData(*Generator, MeshesDir / MapName, Error))
+	FString Warnings;
+	if (!FExportNavMesh::ExportNavigationData(*Generator, MeshesDir / MapName, Error, Warnings))
 	{
 		FMessageDialog::Open(EAppMsgType::Ok, FText::Format(LOCTEXT("ExportFailed", "ServerRecast could not export the navigation data.\n\n{0}"), FText::FromString(Error)));
 		return;
@@ -115,22 +119,17 @@ void FServerRecastModule::PluginButtonClicked()
 	}
 	FPlatformProcess::CloseProc(Proc);
 
-	FNotificationInfo Info(FText::Format(LOCTEXT("Exported", "Exported {0}. In RecastDemo choose {0}.gset as Input Mesh to build with the UE navmesh settings."),
-		FText::FromString(MapName)));
-	Info.ExpireDuration = 8.f;
+	FText Message = FText::Format(LOCTEXT("Exported", "Exported {0}. In RecastDemo choose {0}.gset as Input Mesh to build with the UE navmesh settings."),
+		FText::FromString(MapName));
+	if (!Warnings.IsEmpty())
+	{
+		Message = FText::Format(LOCTEXT("ExportedWithWarnings", "{0}\n\nWarnings (also in the Output Log):\n{1}"), Message, FText::FromString(Warnings));
+	}
+	FNotificationInfo Info(Message);
+	Info.ExpireDuration = Warnings.IsEmpty() ? 8.f : 20.f;
 	FSlateNotificationManager::Get().AddNotification(Info);
 }
 
-
-void FServerRecastModule::AddMenuExtension(FMenuBuilder& Builder)
-{
-	Builder.AddMenuEntry(FServerRecastCommands::Get().PluginAction);
-}
-
-void FServerRecastModule::AddToolbarExtension(FToolBarBuilder& Builder)
-{
-	Builder.AddToolBarButton(FServerRecastCommands::Get().PluginAction);
-}
 
 #undef LOCTEXT_NAMESPACE
 	
