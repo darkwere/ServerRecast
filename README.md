@@ -11,11 +11,20 @@ RecastDemo is used as is: recastnavigation needs no changes.
 
 ## Installation
 
-1. Clone https://github.com/darkwere/ServerRecast.git repo.
-2. In ServerRecast folder run git command: `git submodule update --init --remote`
-3. Put ServerRecast into `[Your project]\Plugins` folder.
-4. Build RecastDemo (see [Building RecastDemo](#building-recastdemo) below).
-5. Open the project in Unreal Engine 4. The editor builds the plugin, or build the project's Editor target in Visual Studio.
+You need git and Visual Studio 2026 or 2022 with the Desktop development with C++ workload.
+
+1. Clone this version of the plugin into your project's Plugins folder:
+
+       git clone --branch UE4.27 https://github.com/darkwere/ServerRecast.git "<Your project folder>\Plugins\ServerRecast"
+
+   Or put a downloaded ServerRecast folder into `<Your project folder>\Plugins`.
+2. Run `Setup.bat` in the ServerRecast folder (double-click it or run it at the command prompt).
+   It gets recastnavigation, downloads premake and SDL2, and builds RecastDemo: see [Setup script](#setup-script).
+   To do the same by hand, see [Building RecastDemo](#building-recastdemo).
+3. Open the project in Unreal Engine 4.27. The editor builds the plugin, or build the project's Editor target in Visual Studio.
+   You can also build the plugin with the setup script, with the editor closed:
+
+       Setup.bat -Project "<Your project folder>\<Your project>.uproject"
 
 ## Usage
 
@@ -63,9 +72,31 @@ Convert positions the same way when you query the navmesh with Detour.
 Like the Unreal Engine navmesh, the result can have small separate areas, for example on top of boxes
 or inside closed meshes that are taller than the agent: Recast cannot tell the inside of a mesh from the outside.
 
+## Setup script
+
+`Setup.bat` runs `Setup.ps1` with Windows PowerShell. In PowerShell you can also run `.\Setup.ps1` with the same options
+(if the execution policy blocks the script, use `Setup.bat`). The script:
+
+1. Gets recastnavigation: `git submodule update --init --remote`, or `git clone` when the plugin folder is not a git clone.
+2. Downloads premake 5.0.0-beta8 and the SDL2 2.32.10 development package for Visual C++ from GitHub,
+   checks their SHA-256 and puts them into `recastnavigation\RecastDemo` as [Building RecastDemo](#building-recastdemo) describes.
+3. Generates the solution with premake for the newest Visual Studio, 2026 or 2022, and builds RecastDemo Release x64.
+
+Steps that are already done are skipped, so the script can be run again. recastnavigation itself is not changed.
+
+Options:
+
+- `-Project "<Your project folder>\<Your project>.uproject"`: also builds the plugin for the project with Unreal Engine 4.27
+  (the project's own editor target for a C++ project, UE4Editor for a Blueprint-only project).
+  The plugin must be in the project's Plugins folder. The engine is found from the project's engine association;
+  `-EngineDir "<Unreal Engine folder>"` chooses it.
+- `-VisualStudio 2022` or `-VisualStudio 2026`: uses this Visual Studio version instead of the newest one.
+- `-RunTests`: runs the recastnavigation tests after the build.
+
 ## Building RecastDemo
 
-For Windows and Visual Studio 2022. The steps follow `recastnavigation\Docs\_2_BuildingAndIntegrating.md` and the recastnavigation GitHub Actions build.
+These are the steps the setup script runs, for building RecastDemo by hand.
+For Windows and Visual Studio 2022 (the setup script also uses Visual Studio 2026: `premake5.exe vs2026`, `Build\vs2026\recastnavigation.slnx`). The steps follow `recastnavigation\Docs\_2_BuildingAndIntegrating.md` and the recastnavigation GitHub Actions build.
 
 1. Download premake 5.0.0-beta8 (`premake-5.0.0-beta8-windows.zip`) from https://github.com/premake/premake-core/releases
    and put `premake5.exe` into `recastnavigation\RecastDemo` folder.
@@ -77,4 +108,5 @@ For Windows and Visual Studio 2022. The steps follow `recastnavigation\Docs\_2_B
 4. Open `recastnavigation.sln` at `recastnavigation\RecastDemo\Build\vs2022` folder with VS2022, select Release and x64, and build solution.
 5. Check `RecastDemo.exe` at `recastnavigation\RecastDemo\Bin` folder, run and test it with built-in meshes.
 
-To update recastnavigation to its latest version, run `git submodule update --remote`, then run premake again and rebuild RecastDemo.
+To update recastnavigation to its latest version, run `git submodule update --remote`, then run `Setup.bat` again
+(or run premake again and rebuild RecastDemo).
