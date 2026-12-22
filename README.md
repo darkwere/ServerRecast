@@ -6,7 +6,7 @@ Unreal Engine editor plugin for navmesh export.
 
 | Unreal Engine | Branch or tag |
 | --- | --- |
-| 5.9 | `master` |
+| 5.9 | `master`, tag `UE5.9` |
 | 5.8 | tag `UE5.8` |
 | 4.27 | tag `UE4.27` |
 | 4.21 | tag `UE4.21` |
