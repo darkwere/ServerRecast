@@ -9,7 +9,7 @@ Installs what the ServerRecast plugin needs and builds RecastDemo.
    for Visual C++ from GitHub and checks their SHA-256.
 3. Generates the RecastDemo solution with premake for the newest Visual Studio
    (2026 or 2022) and builds RecastDemo Release x64.
-4. With -Project, also builds the plugin for that Unreal Engine 5.8 project.
+4. With -Project, also builds the plugin for that Unreal Engine 5.9 project.
 
 Steps that are already done are skipped, so the script can be run again,
 for example after git submodule update --remote.
@@ -22,10 +22,10 @@ Auto (default) uses the newest installed Visual Studio; 2026 or 2022 picks one.
 
 .PARAMETER Project
 Path to a .uproject that has this plugin in its Plugins folder.
-The plugin is then built for the project's editor with Unreal Engine 5.8.
+The plugin is then built for the project's editor with Unreal Engine 5.9.
 
 .PARAMETER EngineDir
-Unreal Engine 5.8 folder (the one that contains Engine). When it is omitted,
+Unreal Engine 5.9 folder (the one that contains Engine). When it is omitted,
 the engine is found from the project's EngineAssociation.
 
 .PARAMETER RunTests
@@ -305,7 +305,7 @@ function Find-Engine([string]$UProject) {
             $Candidates += $Registered.InstalledDirectory
         }
     }
-    $Candidates += Join-Path $env:ProgramFiles 'Epic Games\UE_5.8'
+    $Candidates += Join-Path $env:ProgramFiles 'Epic Games\UE_5.9'
     foreach ($Candidate in $Candidates) {
         if ($Candidate -and (Test-Path (Join-Path $Candidate 'Engine\Build\BatchFiles\Build.bat'))) {
             return (Resolve-Path $Candidate).Path
@@ -329,8 +329,8 @@ function Build-Plugin([string]$UProject) {
     $Engine = Find-Engine $UProject
     $BuildVersion = Get-Content -Raw (Join-Path $Engine 'Engine\Build\Build.version') | ConvertFrom-Json
     $EngineVersion = "$($BuildVersion.MajorVersion).$($BuildVersion.MinorVersion)"
-    if ($EngineVersion -ne '5.8') {
-        Write-Warning "This version of ServerRecast is for Unreal Engine 5.8, the project uses $EngineVersion."
+    if ($EngineVersion -ne '5.9') {
+        Write-Warning "This version of ServerRecast is for Unreal Engine 5.9, the project uses $EngineVersion."
     }
 
     # A C++ project builds its own editor target, a Blueprint-only project the engine's UnrealEditor target
@@ -359,7 +359,7 @@ try {
     Write-Host ''
     Write-Host 'Setup finished. RecastDemo is ready: the ServerRecast button in the editor exports the level and opens it.' -ForegroundColor Green
     if (-not $Project) {
-        Write-Host 'Open your project in Unreal Engine 5.8 to build the plugin, or run the script again with -Project "<path>\<project>.uproject".'
+        Write-Host 'Open your project in Unreal Engine 5.9 to build the plugin, or run the script again with -Project "<path>\<project>.uproject".'
     }
     exit 0
 }

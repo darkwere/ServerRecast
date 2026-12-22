@@ -6,12 +6,13 @@ Unreal Engine editor plugin for navmesh export.
 
 | Unreal Engine | Branch or tag |
 | --- | --- |
-| 5.8 | `master`, tag `UE5.8` |
+| 5.9 | `master` |
+| 5.8 | tag `UE5.8` |
 | 4.27 | tag `UE4.27` |
 | 4.21 | tag `UE4.21` |
 | 4.18 | tag `UE4.18` |
 
-This README is for Unreal Engine 5.8. Tested with UE 5.8.4 and Visual Studio 2026 (MSVC 14.50).
+This README is for Unreal Engine 5.9. Tested with UE 5.9.0 and Visual Studio 2026 (MSVC 14.50).
 For another engine version clone its tag, for example `git clone --branch UE4.27 https://github.com/darkwere/ServerRecast.git`,
 and follow the README in it.
 
@@ -23,6 +24,7 @@ RecastDemo is used as is: recastnavigation needs no changes.
 ## Installation
 
 You need git and Visual Studio 2026 or 2022 with the Desktop development with C++ workload.
+Unreal Engine 5.9 needs version 17.14 or newer of Visual Studio 2022.
 
 1. Clone the plugin into your project's Plugins folder:
 
@@ -32,7 +34,7 @@ You need git and Visual Studio 2026 or 2022 with the Desktop development with C+
 2. Run `Setup.bat` in the ServerRecast folder (double-click it or run it at the command prompt).
    It gets recastnavigation, downloads premake and SDL2, and builds RecastDemo: see [Setup script](#setup-script).
    To do the same by hand, see [Building RecastDemo](#building-recastdemo).
-3. Open the project in Unreal Engine 5.8. For a C++ project the editor offers to build the plugin, or build the project's Editor target in Visual Studio.
+3. Open the project in Unreal Engine 5.9. For a C++ project the editor offers to build the plugin, or build the project's Editor target in Visual Studio.
    For a Blueprint-only project, build the plugin with the setup script, with the editor closed:
 
        Setup.bat -Project "<Your project folder>\<Your project>.uproject"
@@ -114,7 +116,7 @@ Steps that are already done are skipped, so the script can be run again. recastn
 
 Options:
 
-- `-Project "<Your project folder>\<Your project>.uproject"`: also builds the plugin for the project with Unreal Engine 5.8
+- `-Project "<Your project folder>\<Your project>.uproject"`: also builds the plugin for the project with Unreal Engine 5.9
   (the project's own editor target for a C++ project, UnrealEditor for a Blueprint-only project).
   The plugin must be in the project's Plugins folder. The engine is found from the project's engine association;
   `-EngineDir "<Unreal Engine folder>"` chooses it.
